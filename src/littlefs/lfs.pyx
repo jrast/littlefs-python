@@ -56,6 +56,8 @@ __LFS_DISK_VERSION__ = (LFS_DISK_VERSION_MAJOR, LFS_DISK_VERSION_MINOR)
 cdef int _lfs_read(const lfs_config *c, lfs_block_t block, lfs_off_t off, void * buffer, lfs_size_t size) noexcept:
     ctx = <object>c.context
     data = ctx.user_context.read(ctx, block, off, size)
+    if len(data) < size:
+        return LFS_ERR_IO
     memcpy(buffer, <char *>data, size)
     return 0
 
