@@ -1,5 +1,6 @@
 import logging
 import enum
+import threading
 from typing import NamedTuple
 # Import all definitions
 # from littlefs._lfs cimport *
@@ -53,34 +54,74 @@ __LFS_VERSION__ = (LFS_VERSION_MAJOR, LFS_VERSION_MINOR)
 __LFS_DISK_VERSION__ = (LFS_DISK_VERSION_MAJOR, LFS_DISK_VERSION_MINOR)
 
 
+# An exception raised by a user-context callback can't propagate through the
+# littlefs C code, so the callback stores it here and returns LFS_ERR_IO.
+# _raise_on_error() then re-raises it once the littlefs call returns. The
+# callbacks run on the thread that made the littlefs call, so a thread-local
+# keeps concurrent filesystems on other threads apart.
+class _CallbackState(threading.local):
+    exception = None
+
+
+_callback_state = _CallbackState()
+
+
+cdef int _store_callback_exception(BaseException exc) noexcept:
+    if _callback_state.exception is None:
+        _callback_state.exception = exc
+    return LFS_ERR_IO
+
+
+cdef int _callback_result(ret) except? -1:
+    # Contexts that return None from prog/erase/sync are treated as successful.
+    return 0 if ret is None else ret
+
+
 cdef int _lfs_read(const lfs_config *c, lfs_block_t block, lfs_off_t off, void * buffer, lfs_size_t size) noexcept:
-    ctx = <object>c.context
-    data = ctx.user_context.read(ctx, block, off, size)
-    if len(data) < size:
-        return LFS_ERR_IO
-    memcpy(buffer, <char *>data, size)
-    return 0
+    try:
+        ctx = <object>c.context
+        data = ctx.user_context.read(ctx, block, off, size)
+        if len(data) < size:
+            return LFS_ERR_IO
+        memcpy(buffer, <char *>data, size)
+        return 0
+    except BaseException as e:
+        return _store_callback_exception(e)
 
 
 cdef int _lfs_prog(const lfs_config *c, lfs_block_t block, lfs_off_t off, const void * buffer, lfs_size_t size) noexcept:
-    ctx = <object>c.context
-    data = (<char*>buffer)[:size]
-    return ctx.user_context.prog(ctx, block, off, data)
+    try:
+        ctx = <object>c.context
+        data = (<char*>buffer)[:size]
+        return _callback_result(ctx.user_context.prog(ctx, block, off, data))
+    except BaseException as e:
+        return _store_callback_exception(e)
 
 
 cdef int _lfs_erase(const lfs_config *c, lfs_block_t block) noexcept:
-    ctx = <object>c.context
-    return ctx.user_context.erase(ctx, block)
+    try:
+        ctx = <object>c.context
+        return _callback_result(ctx.user_context.erase(ctx, block))
+    except BaseException as e:
+        return _store_callback_exception(e)
 
 
 cdef int _lfs_sync(const lfs_config *c) noexcept:
-    ctx = <object>c.context
-    return ctx.user_context.sync(ctx)
+    try:
+        ctx = <object>c.context
+        return _callback_result(ctx.user_context.sync(ctx))
+    except BaseException as e:
+        return _store_callback_exception(e)
 
 
 cdef int _raise_on_error(int code) except -1:
+    exc = _callback_state.exception
+    _callback_state.exception = None
+    if exc is not None and not isinstance(exc, Exception):
+        # KeyboardInterrupt, SystemExit, etc. propagate unchanged.
+        raise exc
     if code < 0:
-        raise errors.LittleFSError(code)
+        raise errors.LittleFSError(code) from exc
     return code
 
 
