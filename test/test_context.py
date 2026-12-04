@@ -178,3 +178,39 @@ def test_callbacks_returning_none_succeed():
     _write_file(fs)
     with fs.open("f", "rb") as fh:
         assert fh.read() == b"A" * 1000
+
+
+@pytest.mark.parametrize("failure", ["exception", "short_read"])
+def test_constructor_does_not_format_on_io_error(failure):
+    image = LittleFS(block_size=128, block_count=16)
+    _write_file(image)
+    image.unmount()
+    original = bytes(image.context.buffer)
+
+    if failure == "exception":
+        ctx = FailingContext(buffer=bytearray(original), fail_in="read", exc=OSError("disk unplugged"))
+    else:
+        ctx = ShortReadContext(buffer=bytearray(original), short_by=1)
+    # Fail only the first read: later reads succeed, so if the constructor fell
+    # back to format() it would erase the image.
+    read = ctx.read
+
+    def fail_first_read(*args):
+        ctx.armed = True
+        try:
+            return read(*args)
+        finally:
+            ctx.read = read
+            ctx.armed = False
+
+    ctx.read = fail_first_read
+
+    with pytest.raises(LittleFSError) as exc_info:
+        LittleFS(context=ctx, block_size=128, block_count=16)
+    assert exc_info.value.code == LittleFSError.Error.LFS_ERR_IO
+    assert bytes(ctx.buffer) == original
+
+    # Once the device reads correctly again, the original contents are intact.
+    fs = LittleFS(context=ctx, block_size=128, block_count=16)
+    with fs.open("f", "rb") as fh:
+        assert fh.read() == b"A" * 1000

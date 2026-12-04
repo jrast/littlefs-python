@@ -87,7 +87,11 @@ class LittleFS:
         if mount:
             try:
                 self.mount()
-            except errors.LittleFSError:
+            except errors.LittleFSError as e:
+                # An I/O error means the device couldn't be read, so it may
+                # still hold a valid filesystem; formatting would erase it.
+                if e.code == errors.LittleFSError.Error.LFS_ERR_IO:
+                    raise
                 self.format()
                 self.mount()
 
