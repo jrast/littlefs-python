@@ -447,8 +447,12 @@ class FileHandle(io.RawIOBase):
         # LittleFS already flushes the file on close.
 
         if not self.closed:
-            lfs.file_close(self.fs, self.fh)
-            setattr(self, "__IOBase_closed", True)
+            try:
+                lfs.file_close(self.fs, self.fh)
+            finally:
+                # littlefs releases the handle even when close fails, so it
+                # must never be closed again.
+                setattr(self, "__IOBase_closed", True)
 
     def readable(self):
         return lfs.LFSFileFlag.rdonly in self.fh.flags and not self.closed

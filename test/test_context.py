@@ -214,3 +214,23 @@ def test_constructor_does_not_format_on_io_error(failure):
     fs = LittleFS(context=ctx, block_size=128, block_count=16)
     with fs.open("f", "rb") as fh:
         assert fh.read() == b"A" * 1000
+
+
+@pytest.mark.parametrize("buffering", [0, -1], ids=["unbuffered", "buffered"])
+def test_file_marked_closed_when_close_fails(buffering):
+    exc = OSError("disk unplugged")
+    ctx = FailingContext(buffsize=128 * 16, fail_in="sync", exc=exc)
+    fs = LittleFS(context=ctx, block_size=128, block_count=16)
+
+    fh = fs.open("f", "wb", buffering=buffering)
+    fh.write(b"A" * 1000)
+    ctx.armed = True
+    with pytest.raises(LittleFSError) as exc_info:
+        fh.close()
+    assert exc_info.value.__cause__ is exc
+    assert fh.closed
+
+    # A second close must not touch the handle littlefs already released.
+    ctx.armed = False
+    fh.close()
+    fs.unmount()
