@@ -28,7 +28,9 @@ def test_block_count_autodetect():
 def test_block_count_autodetect_format_fail():
     with pytest.raises(LittleFSError) as e:
         fs = LittleFS(block_count=0)
-    assert e.value.code == LittleFSError.Error.LFS_ERR_INVAL
+    # The default context is a 0-byte buffer, so mounting can't read the
+    # superblock. That I/O error is raised rather than falling back to format().
+    assert e.value.code == LittleFSError.Error.LFS_ERR_IO
 
 
 def test_fs_stat_block_count_autodetect():
